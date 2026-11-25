@@ -87,3 +87,15 @@ struct P9HostShared
 	P9Channel	ns;
 	P9HostBuffer	nsbuffer[P9_HOST_SLOTS];
 };
+
+/*
+ * The shared region is an ABI with 9vm; refuse to compile a layout that
+ * would make the guest index the wrong bytes.
+ */
+typedef char p9_ring_layout_check[
+	sizeof(P9Slot) == 32 &&
+	sizeof(P9Comp) == 16 &&
+	sizeof(P9TRing) == 8320 &&
+	sizeof(P9RRing) == 4224 &&
+	sizeof(P9Channel) == 12544 &&
+	sizeof(P9HostShared) == 1073728 ? 1 : -1];
