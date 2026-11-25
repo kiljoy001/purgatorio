@@ -144,15 +144,20 @@ ringinit(Ring *r, P9Channel *ch, P9HostBuffer *buf)
 static void
 hostringinit(void)
 {
-	ulong *mb, *mm, l, base, size, type;
+	u32int *mb, *mm, l, base, size, type;
 	P9HostShared *hs;
 
 	base = 0;
 	size = 0;
 	if(multibootptr != 0 && multibootptr < 16*MB){
-		mb = (ulong*)KADDR(multibootptr);
+		/*
+		 * The multiboot information and mmap entries are 32-bit
+		 * fields even in a 64-bit guest; parse them as u32int,
+		 * not as the host's ulong.
+		 */
+		mb = (u32int*)KADDR(multibootptr);
 		if(mb[0] & (1<<6)){
-			mm = (ulong*)KADDR(mb[12]);
+			mm = (u32int*)KADDR(mb[12]);
 			l = mb[11];
 			while(mm[0] >= 20 && mm[0]+4 <= l){
 				mm++;
@@ -163,7 +168,7 @@ hostringinit(void)
 					break;
 				}
 				l -= mm[-1]+4;
-				mm = (ulong*)((char*)mm + mm[-1]);
+				mm = (u32int*)((char*)mm + mm[-1]);
 			}
 		}
 	}
