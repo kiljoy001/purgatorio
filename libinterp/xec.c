@@ -27,6 +27,13 @@ String	snil;			/* String known to be zero length */
 #define SH(r)	*((SHORT*)(R.r))
 #define SR(r)	*((SREAL*)(R.r))
 
+/*
+ * A Limbo int is 32 bits.  WORD is pointer-sized, so an int lives in a
+ * 64-bit slot and must stay sign-extended.  Every w-typed result goes
+ * through CW(); comparisons and conversions read the whole slot.
+ */
+#define CW(v)	((WORD)(int)(v))
+
 OP(runt) {}
 OP(negf) { F(d) = -F(s); }
 OP(jmp)  { JMP(d); }
@@ -45,40 +52,40 @@ OP(cvtws){ SH(d) = W(s); }
 OP(cvtsw){ W(d) = SH(s); }
 OP(cvtwf){ F(d) = W(s); }
 OP(addb) { B(d) = B(m) + B(s); }
-OP(addw) { W(d) = W(m) + W(s); }
+OP(addw) { W(d) = CW(W(m) + W(s)); }
 OP(addl) { V(d) = V(m) + V(s); }
 OP(addf) { F(d) = F(m) + F(s); }
 OP(subb) { B(d) = B(m) - B(s); }
-OP(subw) { W(d) = W(m) - W(s); }
+OP(subw) { W(d) = CW(W(m) - W(s)); }
 OP(subl) { V(d) = V(m) - V(s); }
 OP(subf) { F(d) = F(m) - F(s); }
 OP(divb) { B(d) = B(m) / B(s); }
-OP(divw) { W(d) = W(m) / W(s); }
+OP(divw) { if(W(s) == 0) error(exZdiv); W(d) = CW((vlong)(int)W(m) / (vlong)(int)W(s)); }
 OP(divl) { V(d) = V(m) / V(s); }
 OP(divf) { F(d) = F(m) / F(s); }
 OP(modb) { B(d) = B(m) % B(s); }
-OP(modw) { W(d) = W(m) % W(s); }
+OP(modw) { if(W(s) == 0) error(exZdiv); W(d) = CW((vlong)(int)W(m) % (vlong)(int)W(s)); }
 OP(modl) { V(d) = V(m) % V(s); }
 OP(mulb) { B(d) = B(m) * B(s); }
-OP(mulw) { W(d) = W(m) * W(s); }
+OP(mulw) { W(d) = CW((UWORD)W(m) * (UWORD)W(s)); }
 OP(mull) { V(d) = V(m) * V(s); }
 OP(mulf) { F(d) = F(m) * F(s); }
 OP(andb) { B(d) = B(m) & B(s); }
-OP(andw) { W(d) = W(m) & W(s); }
+OP(andw) { W(d) = CW(W(m) & W(s)); }
 OP(andl) { V(d) = V(m) & V(s); }
 OP(xorb) { B(d) = B(m) ^ B(s); }
-OP(xorw) { W(d) = W(m) ^ W(s); }
+OP(xorw) { W(d) = CW(W(m) ^ W(s)); }
 OP(xorl) { V(d) = V(m) ^ V(s); }
 OP(orb)  { B(d) = B(m) | B(s); }
-OP(orw)  { W(d) = W(m) | W(s); }
+OP(orw)  { W(d) = CW(W(m) | W(s)); }
 OP(orl)  { V(d) = V(m) | V(s); }
 OP(shlb) { B(d) = B(m) << W(s); }
-OP(shlw) { W(d) = W(m) << W(s); }
+OP(shlw) { W(d) = CW((uvlong)(u32int)W(m) << (W(s) & 31)); }
 OP(shll) { V(d) = V(m) << W(s); }
 OP(shrb) { B(d) = B(m) >> W(s); }
-OP(shrw) { W(d) = W(m) >> W(s); }
+OP(shrw) { W(d) = CW((vlong)(int)W(m) >> (W(s) & 31)); }
 OP(shrl) { V(d) = V(m) >> W(s); }
-OP(lsrw) { W(d) = UW(m) >> W(s); }
+OP(lsrw) { W(d) = CW((uvlong)(u32int)W(m) >> (W(s) & 31)); }
 OP(lsrl) { V(d) = UV(m) >> W(s); }
 OP(beqb) { if(B(s) == B(m)) JMP(d); }
 OP(bneb) { if(B(s) != B(m)) JMP(d); }

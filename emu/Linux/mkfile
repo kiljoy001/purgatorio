@@ -8,7 +8,7 @@ SYSTARG=Linux
 
 INSTALLDIR=$ROOT/$SYSTARG/$OBJTYPE/bin	#path of directory where kernel is installed
 
-X11LIBS= #headless	# can remove or override using env section in config files
+X11LIBS=-lX11 -lXext
 
 <$ROOT/mkfiles/mkfile-$SYSTARG-$OBJTYPE	#set vars based on target system
 
@@ -58,11 +58,11 @@ tls.$O:	$ROOT/os/pc/tls.c $ROOT/os/pc/tlsif.h $ROOT/os/pc/tlsmod.h
 	$CC $TLSFLAGS -o $target $ROOT/os/pc/tls.c
 
 $ROOT/os/pc/tlsif.h:	$ROOT/module/tls.m
-	cd $ROOT/os/pc && $ROOT/Linux/386/bin/limbo -a -I$ROOT/module \
+	cd $ROOT/os/pc && $ROOT/$OBJDIR/bin/limbo -a -I$ROOT/module \
 		$ROOT/module/tls.m > $target
 
 $ROOT/os/pc/tlsmod.h:	$ROOT/module/tls.m
-	cd $ROOT/os/pc && $ROOT/Linux/386/bin/limbo -t TLS -I$ROOT/module \
+	cd $ROOT/os/pc && $ROOT/$OBJDIR/bin/limbo -t TLS -I$ROOT/module \
 		$ROOT/module/tls.m > $target
 
 install:V: $O.$CONF

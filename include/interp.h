@@ -1,6 +1,9 @@
 typedef uchar		BYTE;		/* 8  bits */
-typedef int		WORD;		/* 32 bits */
-typedef unsigned int	UWORD;		/* 32 bits */
+/* WORD is pointer-sized on a 64-bit host; W-typed Dis values stay 32-bit. */
+typedef intptr		WORD;		/* pointer-sized signed int */
+typedef uintptr		UWORD;		/* pointer-sized unsigned int */
+typedef long		INT;		/* host-width signed int */
+typedef unsigned long	UINT;		/* host-width unsigned int */
 typedef vlong		LONG;		/* 64 bits */
 typedef uvlong		ULONG;		/* 64 bits */
 typedef double		REAL;		/* 64 double IEEE754 */
@@ -29,7 +32,7 @@ enum
 
 	/* STRUCTALIGN is the unit to which the compiler aligns structs. */
 	/* It really should be defined somewhere else */
-	STRUCTALIGN = sizeof(int)	/* must be >=2 because of Strings */
+	STRUCTALIGN = sizeof(intptr)	/* must be >=2 because of Strings */
 };
 
 enum
@@ -137,8 +140,8 @@ struct Progq
 	
 struct String
 {
-	int	len;		/* string length */
-	int	max;		/* maximum length in representation */
+	WORD	len;		/* string length */
+	WORD	max;		/* maximum length in representation */
 	char*	tmp;
 	union {
 	#define	Sascii	data.ascii
@@ -191,17 +194,17 @@ struct Altc
 
 struct Alt
 {
-	int	nsend;
-	int	nrecv;
+	intptr	nsend;
+	intptr	nrecv;
 	Altc	ac[1];
 };
 
 struct Type
 {
-	int	ref;
+	WORD	ref;
 	void	(*free)(Heap*, int);
 	void	(*mark)(Type*, void*);
-	int	size;
+	WORD	size;
 	int	np;
 	void*	destroy;
 	void*	initialize;
@@ -302,7 +305,7 @@ struct Modlink
 {
 	uchar*	MP;		/* Module data for this instance */
 	Module*	m;		/* The real module */
-	int	compiled;	/* Compiled into native assembler */
+	WORD	compiled;	/* Compiled into native assembler */
 	Inst*	prog;		/* text segment */
 	Type**	type;		/* Type descriptors */
 	uchar*	data;		/* for dynamic C modules */
@@ -313,7 +316,7 @@ struct Modlink
 /* must be a multiple of 8 bytes */
 struct Heap
 {
-	int	color;		/* Allocation color */
+	WORD	color;		/* Allocation color */
 	ulong	ref;
 	Type*	t;
 	ulong	hprof;	/* heap profiling */

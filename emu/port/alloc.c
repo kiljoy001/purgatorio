@@ -19,6 +19,13 @@ enum
 
 #define RESERVED	512*1024
 
+/*
+ * A chain leader is quanta+1 bytes and holds a Bhdr plus the Btail at
+ * its end.  A Bhdr is 56 bytes with 64-bit pointers, so 64-bit hosts
+ * need a 63-byte quantum.
+ */
+#define	QUANTA	(sizeof(void*) == 8 ? 63 : 31)
+
 struct Pool
 {
 	char*	name;
@@ -51,9 +58,9 @@ struct
 } table = {
 	3,
 	{
-		{ "main",  0, 	32*1024*1024, 31,  512*1024, 0, 31*1024*1024 },
-		{ "heap",  1, 	32*1024*1024, 31,  512*1024, 0, 31*1024*1024 },
-		{ "image", 2,   64*1024*1024+256, 31, 4*1024*1024, 1, 63*1024*1024 },
+		{ "main",  0, 	32*1024*1024, QUANTA,  512*1024, 0, 31*1024*1024 },
+		{ "heap",  1, 	32*1024*1024, QUANTA,  512*1024, 0, 31*1024*1024 },
+		{ "image", 2,   64*1024*1024+256, QUANTA, 4*1024*1024, 1, 63*1024*1024 },
 	}
 };
 

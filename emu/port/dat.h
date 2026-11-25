@@ -368,7 +368,7 @@ struct Osenv
 	Queue*	childq;		/* Info about children for debuggers */
 	void*	debug;		/* Debugging master */
 	char*	user;	/* Inferno user name */
-	FPU	fpu;		/* Floating point thread state */
+	FPU	fpu __attribute__((aligned(16)));	/* Floating point thread state */
 	int	uid;		/* Numeric user id for host system */
 	int	gid;		/* Numeric group id for host system */
 	void	*ui;		/* User info for NT */

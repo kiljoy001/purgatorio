@@ -223,7 +223,7 @@ enum
 	REGRET	= 4,
 	NREG	= 5,
 
-	IBY2WD	= 4,
+	IBY2WD	= sizeof(void*),	/* 4 on 32-bit, 8 on 64-bit */
 	IBY2FT	= 8,
 	IBY2LG	= 8,
 

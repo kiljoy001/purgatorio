@@ -1376,15 +1376,23 @@ ecom(Src *src, Node *nto, Node *n)
 		op = IINDX;
 		switch(left->ty->tof->size){
 		case IBY2LG:
-			op = IINDL;
+			/*
+			 * On a 64-bit host int and big are both IBY2WD/IBY2LG
+			 * sized; the element type, not the byte size, chooses
+			 * the word or big instruction.
+			 */
 			if(left->ty->tof == treal)
 				op = IINDF;
-			break;
-		case IBY2WD:
-			op = IINDW;
+			else if(left->ty->tof == tint)
+				op = IINDW;
+			else
+				op = IINDL;
 			break;
 		case 1:
 			op = IINDB;
+			break;
+		default:
+			op = IINDW;
 			break;
 		}
 		genrawop(src, op, left, nto, right);

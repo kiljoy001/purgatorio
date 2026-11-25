@@ -1,0 +1,32 @@
+TARGMODEL=	Posix
+TARGSHTYPE=	sh
+CPUS=		386
+
+O=		o
+OS=		o
+
+AR=		ar
+ARFLAGS=	ruvs
+
+AS=		cc -c 
+ASFLAGS=
+
+CC=		cc -c 
+CFLAGS=		-g\
+		#-O\
+		-fno-stack-protector\
+		-fno-strict-aliasing\
+		-fno-aggressive-loop-optimizations\
+		-Wuninitialized -Wunused-variable -Wreturn-type -Wimplicit\
+		-I$ROOT/Linux/amd64/include\
+		-I$ROOT/include\
+		-DLINUX_AMD64 -D_GNU_SOURCE -fcommon
+
+ANSICPP=
+LD=		cc 
+LDFLAGS=
+
+SYSLIBS= -lm
+
+YACC=		iyacc
+YFLAGS=		-d

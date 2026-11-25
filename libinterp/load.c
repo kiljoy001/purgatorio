@@ -46,22 +46,23 @@ operand(uchar **p)
 static ulong
 disw(uchar **p)
 {
-	ulong v;
+	u32int v;
 	uchar *c;
 
 	c = *p;
-	v  = c[0] << 24;
-	v |= c[1] << 16;
-	v |= c[2] << 8;
+	v  = (u32int)c[0] << 24;
+	v |= (u32int)c[1] << 16;
+	v |= (u32int)c[2] << 8;
 	v |= c[3];
 	*p = c + 4;
-	return v;
+	/* A Dis word is 32-bit; WORD slots are pointer-sized and signed. */
+	return (ulong)(vlong)(int)v;
 }
 
 double
 canontod(ulong v[2])
 {
-	union { double d; unsigned long ul[2]; } a;
+	union { double d; u32int ul[2]; } a;
 	a.d = 1.;
 	if(a.ul[0]) {
 		a.ul[0] = v[0];
