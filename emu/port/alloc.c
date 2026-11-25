@@ -21,10 +21,11 @@ enum
 
 /*
  * A chain leader is quanta+1 bytes and holds a Bhdr plus the Btail at
- * its end.  A Bhdr is 56 bytes with 64-bit pointers, so 64-bit hosts
- * need a 63-byte quantum.
+ * its end.  On a 64-bit host a Bhdr is 56 bytes and allocpc/reallocpc
+ * add 16 more, so 5 pointers + 2 longs + 2 ints is 64 bytes; 127 is
+ * the next 2^n-1 quantum that holds the header and tail.
  */
-#define	QUANTA	(sizeof(void*) == 8 ? 63 : 31)
+#define	QUANTA	(sizeof(void*) == 8 ? 127 : 31)
 
 struct Pool
 {
