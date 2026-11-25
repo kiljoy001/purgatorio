@@ -38,6 +38,7 @@ OBJ=\
 	$PORT\
 	$MISC\
 	tls.$O\
+	9ring.$O\
 	$OTHERS\
 
 LIBNAMES=${LIBS:%=lib%.a}
@@ -48,7 +49,7 @@ HFILES=\
 	fns.h\
 	io.h\
 
-CFLAGS=-wFVT -I$ROOT/Inferno/$OBJTYPE/include -I$ROOT/include -I$ROOT/libinterp -I../port
+CFLAGS=-wFVT -I$ROOT/Inferno/$OBJTYPE/include -I$ROOT/include -I$ROOT/libinterp -I../port -I. -I$ROOT/9ring/include
 KERNDATE=`{$NDATE}
 
 default:V: i$CONF
@@ -97,3 +98,8 @@ $VGA screen.$O:	screen.h vga.h
 
 devuart.$O:	../port/devuart.c ../port/uart.h
 	$CC $CFLAGS ../port/devuart.c
+
+9ring.$O:	9ring.c $ROOT/9ring/src/ring.c $ROOT/9ring/src/conn.c \
+		$ROOT/9ring/include/9ring.h $ROOT/9ring/include/9ring_conn.h \
+		9ring_port.h
+	$CC $CFLAGS 9ring.c

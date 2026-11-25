@@ -13,11 +13,13 @@
  *
  * A stream is duplex: writes submit one complete T-message, reads return
  * one complete R-message, in the order the host completes them, which
- * for ns is the order the server answers.  The T ring has P9_HOST_SLOTS
- * independent buffers and every completion carries its slot and tag, so
- * a slow request does not pin the whole connection; #~/ns has its own
- * channel for a server that answers when it likes.  A gdb-free kernel
- * cannot be woken by the host, so reads spin briefly and then sleep.
+ * for ns is the order the server answers.  The slot table is P9Conn from
+ * the shared 9ring code: one slot per outstanding request, tags matched
+ * by completion, the last slot kept for Tflush, and out-of-order replies
+ * accepted.  A slow request therefore does not pin the whole connection;
+ * #~/ns has its own channel for a server that answers when it likes.  A
+ * gdb-free kernel cannot be woken by the host, so reads spin briefly and
+ * then sleep.
  */
 
 #include	"u.h"
@@ -27,7 +29,8 @@
 #include	"fns.h"
 #include	"../port/error.h"
 
-#include	"9ring.h"
+#include	"hostring.h"
+#include	"9ring_conn.h"
 
 extern ulong multibootptr;
 
@@ -54,17 +57,11 @@ struct Ring
 {
 	char	*name;
 	P9Channel	*ch;		/* nil until the host offers it */
-	P9HostBuffer	*buf;
 	QLock	tx;		/* one writer at a time */
 	QLock	rx;		/* one reader at a time */
 	Lock	lk;
 	Rendez	rd;
-	ulong	free;		/* buffer slots available */
-	int	cur;		/* response being drained */
-	long	len;
-	long	rp;
-	ulong	nreq;
-	ulong	nrep;
+	P9Conn	c;		/* slots, tags, Tflush reserve */
 	int	opens;
 };
 
@@ -81,39 +78,6 @@ static Ring rings[Nring] = {
 	{ "host" },
 	{ "ns" },
 };
-
-static int
-p9submit(P9TRing *r, P9Slot *s)
-{
-	u32int head, tail;
-
-	head = r->head;
-	tail = r->tail;
-	if(head - tail >= P9_RING_SIZE)
-		return -1;
-	r->slots[head & P9_RING_MASK] = *s;
-	coherence();
-	r->head = head + 1;
-	coherence();
-	return 0;
-}
-
-static int
-p9poll(P9RRing *r, P9Comp *c)
-{
-	u32int head, tail;
-
-	tail = r->tail;
-	coherence();
-	head = r->head;
-	if(tail == head)
-		return 0;
-	*c = r->comps[tail & P9_RING_MASK];
-	coherence();
-	r->tail = tail + 1;
-	coherence();
-	return 1;
-}
 
 static void
 hostpause(Ring *r, int spins)
@@ -136,9 +100,7 @@ static void
 ringinit(Ring *r, P9Channel *ch, P9HostBuffer *buf)
 {
 	r->ch = ch;
-	r->buf = buf;
-	r->free = (1UL<<P9_HOST_SLOTS) - 1;
-	r->cur = -1;
+	p9conn_init(&r->c, ch, buf);
 }
 
 static void
@@ -290,9 +252,11 @@ hostringclose(Chan *c)
 	r = ringof(c);
 	qlock(&r->rx);
 	lock(&r->lk);
-	if(r->cur >= 0){
-		r->free |= 1UL<<r->cur;
-		r->cur = -1;
+	if(r->c.rcur >= 0){
+		r->c.free |= 1u << r->c.rcur;
+		r->c.tag[r->c.rcur] = 0;
+		r->c.state[r->c.rcur] = P9SlotFree;
+		r->c.rcur = -1;
 	}
 	if(r->opens > 0)
 		r->opens--;
@@ -304,10 +268,8 @@ static long
 hostread(Ring *r, void *va, long n)
 {
 	P9Comp comp;
-	P9HostBuffer *b;
-	ulong wirelen;
 	long count;
-	int spins;
+	int rc, spins;
 
 	if(n <= 0)
 		return 0;
@@ -317,46 +279,17 @@ hostread(Ring *r, void *va, long n)
 		nexterror();
 	}
 	spins = 0;
-	while(r->cur < 0){
-		if(p9poll(&r->ch->r, &comp)){
-			if(comp.result >= P9_HOST_SLOTS || comp.status != 0 ||
-			   comp.count < 7 || comp.count > P9_HOST_MSIZE){
-				if(comp.result < P9_HOST_SLOTS){
-					lock(&r->lk);
-					r->free |= 1UL<<comp.result;
-					unlock(&r->lk);
-				}
-				error("9ring: host request failed");
-			}
-			b = &r->buf[comp.result];
-			wirelen = gbit32(b->response);
-			if(wirelen != comp.count ||
-			   b->response[5] != (uchar)comp.tag ||
-			   b->response[6] != (uchar)(comp.tag>>8)){
-				lock(&r->lk);
-				r->free |= 1UL<<comp.result;
-				unlock(&r->lk);
-				error("9ring: invalid host response");
-			}
-			r->cur = comp.result;
-			r->len = comp.count;
-			r->rp = 0;
-			r->nrep++;
+	while(r->c.rcur < 0){
+		rc = p9conn_poll(&r->c, &comp);
+		if(rc > 0)
 			break;
-		}
+		if(rc < 0)
+			error("9ring: invalid host completion");
 		hostpause(r, spins++);
 	}
-	count = r->len - r->rp;
-	if(count > n)
-		count = n;
-	memmove(va, r->buf[r->cur].response + r->rp, count);
-	r->rp += count;
-	if(r->rp == r->len){
-		lock(&r->lk);
-		r->free |= 1UL<<r->cur;
-		unlock(&r->lk);
-		r->cur = -1;
-	}
+	count = p9conn_read_response(&r->c, va, n);
+	if(count <= 0)
+		error("9ring: no host response");
 	poperror();
 	qunlock(&r->rx);
 	return count;
@@ -365,10 +298,11 @@ hostread(Ring *r, void *va, long n)
 static long
 hostwrite(Ring *r, void *va, long n)
 {
-	P9Slot slot;
 	uchar *m;
 	ulong wirelen;
-	int i, spins;
+	u32 slot;
+	u16 tag;
+	int rc, spins;
 
 	if(n < 7 || n > P9_HOST_MSIZE)
 		error("9ring: invalid 9P message length");
@@ -376,6 +310,7 @@ hostwrite(Ring *r, void *va, long n)
 	wirelen = gbit32(m);
 	if(wirelen != n)
 		error("9ring: 9P length does not match write");
+	tag = m[5] | (m[6]<<8);
 	qlock(&r->tx);
 	if(waserror()){
 		qunlock(&r->tx);
@@ -383,28 +318,19 @@ hostwrite(Ring *r, void *va, long n)
 	}
 	spins = 0;
 	for(;;){
-		lock(&r->lk);
-		for(i = 0; i < P9_HOST_SLOTS; i++)
-			if(r->free & (1UL<<i))
-				break;
-		if(i < P9_HOST_SLOTS)
-			r->free &= ~(1UL<<i);
-		unlock(&r->lk);
-		if(i < P9_HOST_SLOTS)
+		rc = p9conn_alloc(&r->c, tag, m[4], &slot);
+		if(rc == P9AllocDupTag)
+			error("9ring: tag already in flight");
+		if(rc == P9AllocNoSlot){
+			hostpause(r, spins++);
+			continue;
+		}
+		if(p9conn_submit(&r->c, slot, tag, m[4], m, n) == 0)
 			break;
+		/* the T ring was full; the slot is free again */
 		hostpause(r, spins++);
 	}
-	memmove(r->buf[i].request, m, n);
-	memset(&slot, 0, sizeof(slot));
-	slot.tag = m[5] | (m[6]<<8);
-	slot.type = m[4];
-	slot.count = n;
-	slot.buf_addr = i;
-	spins = 0;
-	while(p9submit(&r->ch->t, &slot) < 0)
-		hostpause(r, spins++);
 	wakeup(&r->rd);
-	r->nreq++;
 	poperror();
 	qunlock(&r->tx);
 	return n;
@@ -429,8 +355,9 @@ hostctlread(void *va, long n, vlong off)
 		if(r->ch == nil)
 			continue;
 		len += snprint(buf + len, sizeof(buf) - len,
-			"%s free %#lux requests %lud replies %lud\n",
-			r->name, r->free, r->nreq, r->nrep);
+			"%s free %#ux requests %llud replies %llud\n",
+			r->name, r->c.free, (uvlong)r->c.nreq,
+			(uvlong)r->c.nrep);
 	}
 	if(off >= len)
 		return 0;
