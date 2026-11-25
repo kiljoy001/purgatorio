@@ -1374,26 +1374,20 @@ ecom(Src *src, Node *nto, Node *n)
 		if(nto->addable >= Ralways)
 			nto = ecom(src, talloc(&tto, nto->ty, nil), nto);
 		op = IINDX;
-		switch(left->ty->tof->size){
-		case IBY2LG:
-			/*
-			 * On a 64-bit host int and big are both IBY2WD/IBY2LG
-			 * sized; the element type, not the byte size, chooses
-			 * the word or big instruction.
-			 */
+		/*
+		 * On a 64-bit host IBY2WD and IBY2LG are both 8, so
+		 * if/else avoids a duplicate case: every 8-byte element
+		 * uses IINDL, and 4-byte int elements use IINDW on a
+		 * 32-bit host.
+		 */
+		if(left->ty->tof->size == IBY2LG){
+			op = IINDL;
 			if(left->ty->tof == treal)
 				op = IINDF;
-			else if(left->ty->tof == tint)
-				op = IINDW;
-			else
-				op = IINDL;
-			break;
-		case 1:
-			op = IINDB;
-			break;
-		default:
+		}else if(left->ty->tof->size == IBY2WD){
 			op = IINDW;
-			break;
+		}else if(left->ty->tof->size == 1){
+			op = IINDB;
 		}
 		genrawop(src, op, left, nto, right);
 		// array[] of {....} [index] frees array too early (before index value used)
