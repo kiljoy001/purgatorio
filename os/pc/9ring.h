@@ -23,19 +23,19 @@ struct P9Slot
 	ushort	tag;
 	uchar	type;
 	uchar	flags;
-	ulong	fid;
+	u32int	fid;
 	uvlong	offset;
-	ulong	count;
-	ulong	pad;
+	u32int	count;
+	u32int	pad;
 	uvlong	buf_addr;
 };
 
 typedef struct P9TRing P9TRing;
 struct P9TRing
 {
-	ulong	head;
+	u32int	head;
 	uchar	pad0[60];
-	ulong	tail;
+	u32int	tail;
 	uchar	pad1[60];
 	P9Slot	slots[P9_RING_SIZE];
 };
@@ -46,16 +46,16 @@ struct P9Comp
 	ushort	tag;
 	uchar	type;
 	uchar	status;
-	ulong	count;
+	u32int	count;
 	uvlong	result;
 };
 
 typedef struct P9RRing P9RRing;
 struct P9RRing
 {
-	ulong	head;
+	u32int	head;
 	uchar	pad0[60];
-	ulong	tail;
+	u32int	tail;
 	uchar	pad1[60];
 	P9Comp	comps[P9_RING_SIZE];
 };
@@ -77,9 +77,9 @@ struct P9HostBuffer
 typedef struct P9HostShared P9HostShared;
 struct P9HostShared
 {
-	ulong		magic;
-	ulong		version;
-	ulong		features;
+	u32int		magic;
+	u32int		version;
+	u32int		features;
 	uchar		pad[52];
 	P9Channel	channel;
 	P9HostBuffer	buffer[P9_HOST_SLOTS];

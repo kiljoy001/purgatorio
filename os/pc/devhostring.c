@@ -13,8 +13,11 @@
  *
  * A stream is duplex: writes submit one complete T-message, reads return
  * one complete R-message, in the order the host completes them, which
- * for ns is the order the server answers.  A gdb-free kernel cannot be
- * woken by the host, so reads spin briefly and then sleep.
+ * for ns is the order the server answers.  The T ring has P9_HOST_SLOTS
+ * independent buffers and every completion carries its slot and tag, so
+ * a slow request does not pin the whole connection; #~/ns has its own
+ * channel for a server that answers when it likes.  A gdb-free kernel
+ * cannot be woken by the host, so reads spin briefly and then sleep.
  */
 
 #include	"u.h"
@@ -82,7 +85,7 @@ static Ring rings[Nring] = {
 static int
 p9submit(P9TRing *r, P9Slot *s)
 {
-	ulong head, tail;
+	u32int head, tail;
 
 	head = r->head;
 	tail = r->tail;
@@ -98,7 +101,7 @@ p9submit(P9TRing *r, P9Slot *s)
 static int
 p9poll(P9RRing *r, P9Comp *c)
 {
-	ulong head, tail;
+	u32int head, tail;
 
 	tail = r->tail;
 	coherence();
