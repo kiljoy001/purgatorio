@@ -281,6 +281,10 @@ hostread(Ring *r, void *va, long n)
 	spins = 0;
 	for(;;){
 		lock(&r->lk);
+		if(r->c.rcur >= 0){
+			unlock(&r->lk);
+			break;
+		}
 		rc = p9conn_poll(&r->c, &comp);
 		unlock(&r->lk);
 		if(rc > 0)
