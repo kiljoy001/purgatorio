@@ -279,15 +279,19 @@ hostread(Ring *r, void *va, long n)
 		nexterror();
 	}
 	spins = 0;
-	while(r->c.rcur < 0){
+	for(;;){
+		lock(&r->lk);
 		rc = p9conn_poll(&r->c, &comp);
+		unlock(&r->lk);
 		if(rc > 0)
 			break;
 		if(rc < 0)
 			error("9ring: invalid host completion");
 		hostpause(r, spins++);
 	}
+	lock(&r->lk);
 	count = p9conn_read_response(&r->c, va, n);
+	unlock(&r->lk);
 	if(count <= 0)
 		error("9ring: no host response");
 	poperror();
@@ -318,14 +322,20 @@ hostwrite(Ring *r, void *va, long n)
 	}
 	spins = 0;
 	for(;;){
+		lock(&r->lk);
 		rc = p9conn_alloc(&r->c, tag, m[4], &slot);
-		if(rc == P9AllocDupTag)
+		if(rc == P9AllocDupTag){
+			unlock(&r->lk);
 			error("9ring: tag already in flight");
+		}
 		if(rc == P9AllocNoSlot){
+			unlock(&r->lk);
 			hostpause(r, spins++);
 			continue;
 		}
-		if(p9conn_submit(&r->c, slot, tag, m[4], m, n) == 0)
+		rc = p9conn_submit(&r->c, slot, tag, m[4], m, n);
+		unlock(&r->lk);
+		if(rc == 0)
 			break;
 		/* the T ring was full; the slot is free again */
 		hostpause(r, spins++);
