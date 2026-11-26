@@ -63,6 +63,7 @@ struct Ring
 	Rendez	rd;
 	P9Conn	c;		/* slots, tags, Tflush reserve */
 	int	opens;
+	int	dead;		/* a close left requests unanswered */
 };
 
 enum
@@ -228,6 +229,10 @@ hostringopen(Chan *c, int omode)
 	}else{
 		r = ringof(c);
 		lock(&r->lk);
+		if(r->dead){
+			unlock(&r->lk);
+			error("9ring: channel has unreaped requests");
+		}
 		if(r->opens > 0){
 			unlock(&r->lk);
 			error("9ring: channel busy");
@@ -252,14 +257,15 @@ hostringclose(Chan *c)
 	r = ringof(c);
 	qlock(&r->rx);
 	lock(&r->lk);
-	if(r->c.rcur >= 0){
-		r->c.free |= 1u << r->c.rcur;
-		r->c.tag[r->c.rcur] = 0;
-		r->c.state[r->c.rcur] = P9SlotFree;
-		r->c.rcur = -1;
-	}
 	if(r->opens > 0)
 		r->opens--;
+	/*
+	 * Retire replies the client never read.  A request the host has
+	 * not answered keeps its buffer: reusing it would accept a stale
+	 * reply on the next open, so the channel is left closed.
+	 */
+	if(p9conn_reap(&r->c) != 0)
+		r->dead = 1;
 	unlock(&r->lk);
 	qunlock(&r->rx);
 }
