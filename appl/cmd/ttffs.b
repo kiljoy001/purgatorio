@@ -89,9 +89,11 @@ sizes: ref Table[ref Size];	# qid.path
 init(ctxt: ref Draw->Context, args: list of string)
 {
 	sys = load Sys Sys->PATH;
-	if(ctxt == nil || (disp = ctxt.display) == nil)
-		fail("no display");
 	draw = load Draw Draw->PATH;
+	if(ctxt == nil || (disp = ctxt.display) == nil)
+		disp = draw->Display.allocate(nil);	# headless: own the draw device
+	if(disp == nil)
+		fail("no display");
 	arg := load Arg Arg->PATH;
 	bufio = load Bufio Bufio->PATH;
 	str = load String String->PATH;
