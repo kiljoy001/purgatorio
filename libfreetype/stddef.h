@@ -1,4 +1,14 @@
 /* there's a better way.  we should use it. */
+#ifdef __GNUC__
+/*
+ * The FreeType build adds -I. so this file shadows the C library's
+ * stddef.h.  On a hosted GCC target the library already defines
+ * size_t, ptrdiff_t and wchar_t; the hand-rolled versions below
+ * conflict (and use the wrong width for 32-bit ARM).  Defer to the
+ * real header.  Plan 9's compiler still takes the fallback path.
+ */
+#include_next <stddef.h>
+#else
 #ifdef _STDDEF_H_
 #define	__STDDEF_H
 #endif
@@ -34,3 +44,4 @@ typedef unsigned short wchar_t;
 #undef _BSD_WCHAR_T
 
 #endif /* __STDDEF_H */
+#endif
