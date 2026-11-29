@@ -56,6 +56,22 @@ tready(void *a)
 	return isched.runhd != nil || isched.vmq != nil;
 }
 
+/* True while any Prog exists, runnable or blocked.  isched.head is
+ * the runnable list: a blocked program has left it, so using it as
+ * the liveness test made progexit() kill a healthy engine whenever a
+ * one-shot app exited while every service was blocked. */
+static int
+anyprogs(void)
+{
+	Prog **l;
+	int i;
+
+	for(i = 0; i < nelem(proghash); i++)
+		for(l = &proghash[i]; *l != nil; l = &(*l)->pidlink)
+			return 1;
+	return 0;
+}
+
 Prog*
 progpid(int pid)
 {
@@ -823,7 +839,7 @@ acquire(void)
 		strcpy(up->text, "acquire");
 		if(empty)
 			Wakeup(&isched.irend);
-		osblock();
+		osblocksched();
 	}
 
 	if(up->type == Interp) {
@@ -866,9 +882,11 @@ release(void)
 	}
 	p = *pq;
 	*pq = p->qnext;
+	if(isched.vmq == nil)
+		isched.vmqt = nil;
 	unlock(&isched.l);
 
-	osready(p);		/* wake up thread to run VM */
+	osreadysched(p);	/* wake up thread to run VM */
 	strcpy(up->text, "released");
 }
 
@@ -885,6 +903,8 @@ iyield(void)
 	}
 	isched.nyield++;
 	isched.vmq = p->qnext;
+	if(isched.vmq == nil)
+		isched.vmqt = nil;
 
 	if(up->iprog != nil)
 		panic("iyield but iprog, type %d", up->type);
@@ -897,9 +917,9 @@ iyield(void)
 	isched.idlevmq = up;
 
 	unlock(&isched.l);
-	osready(p);		/* wake up acquiring kproc */
+	osreadysched(p);	/* wake up acquiring kproc */
 	strcpy(up->text, "yield");
-	osblock();		/* sleep */
+	osblocksched();		/* sleep */
 	strcpy(up->text, "dis");
 }
 
@@ -921,7 +941,7 @@ startup(void)
 	isched.idlevmq = up;
 	unlock(&isched.l);
 
-	osblock();
+	osblocksched();
 }
 
 void
@@ -978,7 +998,7 @@ progexit(void)
 	delprog(r, msg);
 	gcunlock();
 
-	if(isched.head == nil)
+	if(!anyprogs())
 		cleanexit(0);
 }
 

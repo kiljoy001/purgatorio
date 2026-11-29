@@ -36,18 +36,32 @@ Sleep(Rendez *r, int (*f)(void*), void *arg)
 	if(up->killed || f(arg)) {
 		unlock(&r->l);
 	}else{
+		int woke;
+
 		if(r->p != nil)
 			panic("double sleep pc=0x%lux %s[%lud] %s[%lud] r=0x%lux\n", getcallerpc(&r), r->p->text, r->p->pid, up->text, up->pid, r);
 
 		r->p = up;
+		/*
+		 * A Wakeup that ran between the check above and this
+		 * assignment found no waiter and posted nothing, so the
+		 * waiter would sleep for ever.  Re-check now that we are
+		 * registered; holding r->l is also what makes the
+		 * setter's writes visible on a weakly ordered host.
+		 */
+		woke = up->killed || f(arg);
+		if(woke)
+			r->p = nil;
 		unlock(&r->l);
-		up->swipend = 0;
-		up->r = r;	/* for swiproc */
-		unlock(&up->rlock);
+		if(!woke){
+			up->swipend = 0;
+			up->r = r;	/* for swiproc */
+			unlock(&up->rlock);
 
-		osblock();
+			osblock();
 
-		lock(&up->rlock);
+			lock(&up->rlock);
+		}
 		up->r = nil;
 	}
 

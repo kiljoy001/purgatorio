@@ -22,7 +22,8 @@
 
 typedef struct Osdep Osdep;
 struct Osdep {
-	sem_t	sem;
+	sem_t	sem;		/* qlock and Rendez waits */
+	sem_t	sched;		/* VM hand-off only */
 	pthread_t	self;
 };
 
@@ -73,6 +74,7 @@ pexit(char *msg, int t)
 	os = p->os;
 	if(os != nil){
 		sem_destroy(&os->sem);
+		sem_destroy(&os->sched);
 		free(os);
 	}
 	free(p);
@@ -123,6 +125,7 @@ kproc(char *name, void (*func)(void*), void *arg, int flags)
 		panic("kproc: no memory");
 	os->self = 0;	/* set by tramp */
 	sem_init(&os->sem, 0, 0);
+	sem_init(&os->sched, 0, 0);
 	p->os = os;
 
 	if(flags & KPDUPPG) {
@@ -203,6 +206,32 @@ osready(Proc *p)
 
 	os = p->os;
 	sem_post(&os->sem);
+}
+
+/*
+ * The VM hand-off has its own semaphore.  Sharing one with qlock and
+ * Rendez meant a post meant for acquire() could satisfy a qlock wait
+ * (or the reverse), leaving one of the two asleep for ever: that is how
+ * a Dis process ended up released and never re-acquired while the rest
+ * of the machine kept running.
+ */
+void
+osblocksched(void)
+{
+	Osdep *os;
+
+	os = up->os;
+	while(sem_wait(&os->sched))
+		{}
+}
+
+void
+osreadysched(Proc *p)
+{
+	Osdep *os;
+
+	os = p->os;
+	sem_post(&os->sched);
 }
 
 void
