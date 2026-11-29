@@ -24,47 +24,72 @@ newproc(void)
 	return p;
 }
 
+/*
+ * Rendez is a FIFO of waiters: Wakeup releases one (Plan 9 semantics)
+ * and each waiter re-checks its condition when it resumes.  The old
+ * single-waiter form panicked on a second sleeper, which is how two
+ * processes waiting on the same device lost one of the wakeups.
+ */
+static void
+rdeq(Rendez *r, Proc *p)
+{
+	Proc **l, *q;
+
+	for(l = &r->head; *l != nil; l = &(*l)->rnext) {
+		if(*l != p)
+			continue;
+		*l = p->rnext;
+		p->rnext = nil;
+		if(r->tail == p) {
+			r->tail = nil;
+			for(q = r->head; q != nil; q = q->rnext)
+				r->tail = q;
+		}
+		return;
+	}
+}
+
 void
 Sleep(Rendez *r, int (*f)(void*), void *arg)
 {
 	lock(&up->rlock);
 	lock(&r->l);
 
-	/*
-	 * if interrupted or condition happened, never mind
-	 */
-	if(up->killed || f(arg)) {
+	if(up->killed || (f != nil && f(arg))) {
 		unlock(&r->l);
-	}else{
-		int woke;
-
-		if(r->p != nil)
-			panic("double sleep pc=0x%lux %s[%lud] %s[%lud] r=0x%lux\n", getcallerpc(&r), r->p->text, r->p->pid, up->text, up->pid, r);
-
-		r->p = up;
-		/*
-		 * A Wakeup that ran between the check above and this
-		 * assignment found no waiter and posted nothing, so the
-		 * waiter would sleep for ever.  Re-check now that we are
-		 * registered; holding r->l is also what makes the
-		 * setter's writes visible on a weakly ordered host.
-		 */
-		woke = up->killed || f(arg);
-		if(woke)
-			r->p = nil;
-		unlock(&r->l);
-		if(!woke){
-			up->swipend = 0;
-			up->r = r;	/* for swiproc */
-			unlock(&up->rlock);
-
-			osblock();
-
-			lock(&up->rlock);
-		}
-		up->r = nil;
+		goto out;
 	}
 
+	up->rnext = nil;
+	if(r->tail != nil)
+		r->tail->rnext = up;
+	else
+		r->head = up;
+	r->tail = up;
+
+	/*
+	 * The condition may have become true, or a Wakeup may have run,
+	 * between the check above and the enqueue.  Re-check with the
+	 * queue locked: if it is set, leave the queue and do not sleep;
+	 * if a Wakeup already dequeued us, osblockr returns at once
+	 * because a wake is a flag, not a count.
+	 */
+	if(up->killed || (f != nil && f(arg))) {
+		rdeq(r, up);
+		unlock(&r->l);
+		goto out;
+	}
+
+	up->swipend = 0;
+	up->r = r;		/* for swiproc */
+	unlock(&r->l);
+	unlock(&up->rlock);
+
+	osblockr();
+
+	lock(&up->rlock);
+	up->r = nil;
+out:
 	if(up->killed || up->swipend) {
 		up->killed = 0;
 		up->swipend = 0;
@@ -80,12 +105,17 @@ Wakeup(Rendez *r)
 	Proc *p;
 
 	lock(&r->l);
-	p = r->p;
+	p = r->head;
 	if(p != nil) {
-		r->p = nil;
-		osready(p);
+		r->head = p->rnext;
+		if(r->head == nil)
+			r->tail = nil;
+		p->rnext = nil;
+		r->seq++;
 	}
 	unlock(&r->l);
+	if(p != nil)
+		osreadyr(p);
 	return p != nil;
 }
 
@@ -93,6 +123,7 @@ void
 swiproc(Proc *p, int interp)
 {
 	Rendez *r;
+	Proc **l;
 	
 	if(p == nil)
 		return;
@@ -106,10 +137,12 @@ swiproc(Proc *p, int interp)
 	r = p->r;
 	if(r != nil) {
 		lock(&r->l);
-		if(r->p == p){
+		for(l = &r->head; *l != nil && *l != p; l = &(*l)->rnext)
+			;
+		if(*l == p) {
 			p->swipend = 1;
-			r->p = nil;
-			osready(p);
+			rdeq(r, p);
+			osreadyr(p);
 		}
 		unlock(&r->l);
 		unlock(&p->rlock);

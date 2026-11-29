@@ -53,9 +53,9 @@ qlock(QLock *q)
 	if(p == 0)
 		q->head = up;
 	else
-		p->qnext = up;
+		p->qlnext = up;
 	q->tail = up;
-	up->qnext = 0;
+	up->qlnext = 0;
 	unlock(&q->use);
 	osblock();
 }
@@ -82,7 +82,7 @@ qunlock(QLock *q)
 	lock(&q->use);
 	p = q->head;
 	if(p) {
-		q->head = p->qnext;
+		q->head = p->qlnext;
 		if(q->head == 0)
 			q->tail = 0;
 		unlock(&q->use);

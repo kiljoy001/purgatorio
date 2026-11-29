@@ -825,10 +825,10 @@ acquire(void)
 		unlock(&isched.l);
 	}
 	else {
-		up->qnext = nil;
+		up->vmnext = nil;
 		if(isched.vmq != nil){
 			empty = 0;
-			isched.vmqt->qnext = up;
+			isched.vmqt->vmnext = up;
 		}else{
 			isched.vmq = up;
 			empty = 1;
@@ -881,7 +881,7 @@ release(void)
 		return;
 	}
 	p = *pq;
-	*pq = p->qnext;
+	*pq = p->vmnext;
 	if(isched.vmq == nil)
 		isched.vmqt = nil;
 	unlock(&isched.l);
@@ -902,7 +902,7 @@ iyield(void)
 		return;
 	}
 	isched.nyield++;
-	isched.vmq = p->qnext;
+	isched.vmq = p->vmnext;
 	if(isched.vmq == nil)
 		isched.vmqt = nil;
 
@@ -913,7 +913,7 @@ iyield(void)
 		if(!once++)
 			print("tell charles: #%p->type==%d\n", up, up->type);
 	}
-	up->qnext = isched.idlevmq;
+	up->vmnext = isched.idlevmq;
 	isched.idlevmq = up;
 
 	unlock(&isched.l);
@@ -937,7 +937,7 @@ startup(void)
 		unlock(&isched.l);
 		return;
 	}
-	up->qnext = isched.idlevmq;
+	up->vmnext = isched.idlevmq;
 	isched.idlevmq = up;
 	unlock(&isched.l);
 

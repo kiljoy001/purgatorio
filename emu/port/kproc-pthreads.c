@@ -20,12 +20,65 @@
 #define pthread_yield() (sched_yield())
 
 
+/*
+ * One wait per protocol.  A Proc used to have a single semaphore that
+ * served the VM hand-off, qlock contention and Rendez sleeps alike, so
+ * a post meant for one of them could satisfy another and leave the
+ * first asleep for ever.  Each wait now has its own flag and condition:
+ * a post is idempotent (a level, not a count), and it cannot be
+ * consumed by the wrong wait.
+ */
 typedef struct Osdep Osdep;
 struct Osdep {
-	sem_t	sem;		/* qlock and Rendez waits */
-	sem_t	sched;		/* VM hand-off only */
+	pthread_mutex_t	lk;
+	pthread_cond_t	cv;
+	int	vm;		/* VM hand-off */
+	int	ql;		/* qlock */
+	int	rd;		/* Rendez */
 	pthread_t	self;
 };
+
+static void
+osinit(Osdep *os)
+{
+	pthread_mutex_init(&os->lk, nil);
+	pthread_cond_init(&os->cv, nil);
+	os->vm = os->ql = os->rd = 0;
+	os->self = 0;
+}
+
+/* w: 0 VM, 1 qlock, 2 Rendez */
+static void
+oswait(Proc *p, int w)
+{
+	Osdep *os;
+	int *f;
+
+	os = p->os;
+	if(os == nil)
+		panic("oswait: no Osdep for %s[%lud]", p->text, p->pid);
+	f = w == 0 ? &os->vm : w == 1 ? &os->ql : &os->rd;
+	pthread_mutex_lock(&os->lk);
+	while(*f == 0)
+		pthread_cond_wait(&os->cv, &os->lk);
+	*f = 0;
+	pthread_mutex_unlock(&os->lk);
+}
+
+static void
+oswake(Proc *p, int w)
+{
+	Osdep *os;
+	int *f;
+
+	if(p == nil || (os = p->os) == nil)
+		return;
+	f = w == 0 ? &os->vm : w == 1 ? &os->ql : &os->rd;
+	pthread_mutex_lock(&os->lk);
+	*f = 1;
+	pthread_cond_signal(&os->cv);
+	pthread_mutex_unlock(&os->lk);
+}
 
 static pthread_key_t  prdakey;
 
@@ -73,8 +126,8 @@ pexit(char *msg, int t)
 	free(p->prog);
 	os = p->os;
 	if(os != nil){
-		sem_destroy(&os->sem);
-		sem_destroy(&os->sched);
+		pthread_mutex_destroy(&os->lk);
+		pthread_cond_destroy(&os->cv);
 		free(os);
 	}
 	free(p);
@@ -123,9 +176,7 @@ kproc(char *name, void (*func)(void*), void *arg, int flags)
 	os = malloc(sizeof(*os));
 	if(os == nil)
 		panic("kproc: no memory");
-	os->self = 0;	/* set by tramp */
-	sem_init(&os->sem, 0, 0);
-	sem_init(&os->sched, 0, 0);
+	osinit(os);
 	p->os = os;
 
 	if(flags & KPDUPPG) {
@@ -192,55 +243,64 @@ oshostintr(Proc *p)
 void
 osblock(void)
 {
-	Osdep *os;
-
-	os = up->os;
-	while(sem_wait(&os->sem))
-		{}	/* retry on signals (which shouldn't happen) */
+	oswait(up, 1);		/* qlock */
 }
 
 void
 osready(Proc *p)
 {
-	Osdep *os;
+	oswake(p, 1);
+}
 
-	os = p->os;
-	sem_post(&os->sem);
+void
+osblockr(void)
+{
+	oswait(up, 2);		/* Rendez */
+}
+
+void
+osreadyr(Proc *p)
+{
+	oswake(p, 2);
 }
 
 /*
- * The VM hand-off has its own semaphore.  Sharing one with qlock and
- * Rendez meant a post meant for acquire() could satisfy a qlock wait
- * (or the reverse), leaving one of the two asleep for ever: that is how
- * a Dis process ended up released and never re-acquired while the rest
- * of the machine kept running.
+ * The VM hand-off has its own wait.  Sharing one with qlock and Rendez
+ * meant a post meant for acquire() could satisfy a qlock wait (or the
+ * reverse), leaving one of the two asleep for ever: that is how a Dis
+ * process ended up released and never re-acquired while the rest of the
+ * machine kept running.
  */
 void
 osblocksched(void)
 {
-	Osdep *os;
-
-	os = up->os;
-	while(sem_wait(&os->sched))
-		{}
+	oswait(up, 0);
 }
 
 void
 osreadysched(Proc *p)
 {
-	Osdep *os;
-
-	os = p->os;
-	sem_post(&os->sched);
+	oswake(p, 0);
 }
 
 void
 kprocinit(Proc *p)
 {
+	Osdep *os;
+
 	if(pthread_key_create(&prdakey, NULL))
 		panic("key_create failed");
 	if(pthread_setspecific(prdakey, p))
 		panic("set specific thread data failed");
+	/* The thread that runs emuinit is a Proc too, and may block
+	 * (acquire, qlock, Rendez); it used to have no Osdep at all. */
+	if(p->os == nil) {
+		os = malloc(sizeof(*os));
+		if(os == nil)
+			panic("kprocinit: no memory");
+		osinit(os);
+		p->os = os;
+	}
 }
 
 void

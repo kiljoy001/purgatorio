@@ -67,7 +67,9 @@ struct Ref
 struct Rendez
 {
 	Lock	l;
-	Proc*	p;
+	Proc*	head;		/* waiters, FIFO */
+	Proc*	tail;
+	ulong	seq;		/* wakeups, for diagnostics */
 };
 
 struct Rept
@@ -394,7 +396,9 @@ struct Proc
 {
 	int	type;		/* interpreter or not */
 	char	text[KNAMELEN];
-	Proc*	qnext;		/* list of processes waiting on a Qlock */
+	Proc*	qlnext;		/* qlock queue */
+	Proc*	vmnext;		/* scheduler VM queues (vmq/idlevmq) */
+	Proc*	rnext;		/* Rendez queue */
 	long	pid;
 	Proc*	next;		/* list of created processes */
 	Proc*	prev;
