@@ -619,6 +619,87 @@ poolread(char *va, int count, ulong offset)
 	return n;
 }
 
+/*
+ * EMU_HOSTALLOC: build the emulator on the host allocator instead of
+ * the pool.  The pool owns whole arenas and hands out sub-blocks, so
+ * valgrind cannot track what the emulator does inside them; with this
+ * switch every malloc/free is the C library's, valgrind sees the whole
+ * heap, and an out-of-bounds or use-after-free write is reported with
+ * a stack.  Not for deployment: the pool is faster and bounds memory.
+ */
+#ifdef EMU_HOSTALLOC
+
+#undef malloc
+#undef free
+#undef realloc
+#undef calloc
+
+void*
+smalloc(size_t size)
+{
+	void *v = malloc(size);
+
+	if(v == nil)
+		panic("smalloc: out of memory");
+	return v;
+}
+
+void*
+kmalloc(size_t size)
+{
+	void *v = malloc(size);
+
+	if(v != nil)
+		memset(v, 0, size);
+	return v;
+}
+
+void
+kfree(void *v)
+{
+	free(v);
+}
+
+void*
+mallocz(ulong size, int clr)
+{
+	void *v = malloc(size);
+
+	if(v != nil && clr)
+		memset(v, 0, size);
+	return v;
+}
+
+ulong
+getmalloctag(void *v)
+{
+	USED(v);
+	return ~0;
+}
+
+ulong
+getrealloctag(void *v)
+{
+	USED(v);
+	return ~0;
+}
+
+void
+setmalloctag(void *v, ulong pc)
+{
+	USED(v);
+	USED(pc);
+}
+
+void
+setrealloctag(void *v, ulong pc)
+{
+	USED(v);
+	USED(pc);
+}
+
+#else /* pool allocator (the deployment build) */
+
 void*
 smalloc(size_t size)
 {
@@ -710,6 +791,15 @@ free(void *v)
 		if(Npadlong)
 			v = (ulong*)v-Npadlong;
 		D2B(b, v);
+		/*
+		 * A block freed twice (or a pointer that never came from
+		 * malloc) used to surface much later as a fault inside
+		 * pooldel/pooladd.  Name the caller here instead: the pc
+		 * in the panic is whoever called free().
+		 */
+		if(b->magic != MAGIC_A)
+			panic("free: bad block %p magic %lux from %p",
+				(ulong*)v+Npadlong, b->magic, getcallerpc(&v));
 		ML(v, 0, 0);
 		MM(1<<8|0, getcallerpc(&v), (ulong)((ulong*)v+Npadlong), b->size);
 		poolfree(mainmem, v);
@@ -783,6 +873,7 @@ getrealloctag(void *v)
 		return ((ulong*)v)[-Npadlong+ReallocOffset];
 	return ~0;
 }
+#endif /* EMU_HOSTALLOC */
 
 ulong
 msize(void *v)

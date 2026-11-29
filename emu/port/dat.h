@@ -166,6 +166,12 @@ enum
 	BMORE		=	(1<<2)		/* continued in next block */
 };
 
+enum
+{
+	Blockmagic	= 0x626c6b21,	/* "blk!" while the block is live */
+	Blockdead	= 0xdeadb10c,	/* set by freeb, so a second free is caught */
+};
+
 struct Block
 {
 	Block*	next;
@@ -176,6 +182,7 @@ struct Block
 	uchar*	base;			/* start of the buffer */
 	void	(*free)(Block*);
 	ulong	flag;
+	ulong	magic;		/* Blockmagic while live, Blockdead once freed */
 };
 #define BLEN(s)	((s)->wp - (s)->rp)
 #define BALLOC(s) ((s)->lim - (s)->base)

@@ -9,6 +9,8 @@
 #include	<sys/time.h>
 
 #include	<stdint.h>
+#include	<unistd.h>
+#include	<ucontext.h>
 
 #include	"dat.h"
 #include	"fns.h"
@@ -51,11 +53,126 @@ sysfault(char *what, void *addr)
 	disfault(nil, buf);
 }
 
+
+/*
+ * Debug build only: log the C fault and the interrupted Dis context
+ * before disfault() turns it into a Limbo exception.  The frame walk
+ * uses the interrupted thread's r11 chain (the build uses
+ * -fno-omit-frame-pointer); addresses are raw for addr2line.
+ */
+/*
+ * Our own text range from /proc/self/maps, read with raw syscalls so the
+ * signal handler can use it.
+ */
+static int
+emutext(uintptr_t *lo, uintptr_t *hi)
+{
+	static char buf[4096];
+	char perms[8], path[128];
+	uintptr_t a, b;
+	int fd, n, i, start;
+
+	fd = open("/proc/self/maps", O_RDONLY);
+	if(fd < 0)
+		return -1;
+	n = read(fd, buf, sizeof buf - 1);
+	close(fd);
+	if(n <= 0)
+		return -1;
+	buf[n] = 0;
+	start = 0;
+	for(i = 0; i <= n; i++){
+		if(i < n && buf[i] != '\n')
+			continue;
+		buf[i] = 0;
+		if(sscanf(buf + start, "%lx-%lx %7s %*s %*s %*s %127s",
+		    (unsigned long *)&a, (unsigned long *)&b, perms,
+		    path) == 4 && strcmp(perms, "r-xp") == 0 &&
+		    strstr(path, "emu-g") != nil){
+			*lo = a;
+			*hi = b;
+			return 0;
+		}
+		start = i + 1;
+	}
+	return -1;
+}
+
+static void
+faultlog(char *what, siginfo_t *si, void *a)
+{
+	char buf[256];
+	ucontext_t *uc = a;
+	uintptr_t pc = 0, lr = 0, sp = 0, fp = 0;
+	int n, i;
+
+#if defined(__arm__)
+	if(uc != nil){
+		pc = uc->uc_mcontext.arm_pc;
+		lr = uc->uc_mcontext.arm_lr;
+		sp = uc->uc_mcontext.arm_sp;
+		fp = uc->uc_mcontext.arm_fp;
+	}
+#else
+	USED(uc);
+#endif
+	n = snprint(buf, sizeof buf,
+		"\nemu fault: %s addr=%#p pc=%#p lr=%#p sp=%#p up=%p type=%d text=%.20s\n",
+		what, si != nil ? si->si_addr : nil, (void*)pc, (void*)lr,
+		(void*)sp, up, up != nil ? up->type : -1,
+		up != nil ? up->text : "?");
+	if(n > 0)
+		write(2, buf, n);
+#if defined(__arm__)
+	if(fp != 0 && sp != 0 && fp >= sp && fp < sp + 1024*1024){
+		uintptr_t *f = (uintptr_t*)fp;
+		for(i = 0; i < 24; i++){
+			uintptr_t next, ret;
+			if((uintptr_t)f < sp || (uintptr_t)f > sp + 1024*1024)
+				break;
+			next = f[0];
+			ret = f[1];
+			n = snprint(buf, sizeof buf, "emu fault: #%d %#p\n", i, (void*)ret);
+			if(n > 0)
+				write(2, buf, n);
+			if(next <= (uintptr_t)f)
+				break;
+			f = (uintptr_t*)next;
+		}
+	}
+#endif
+	/*
+	 * When the frame pointer is unusable (a wild jump), scan the stack
+	 * for values that fall inside our own text and print them as file
+	 * offsets: those are the return addresses of the C callers.
+	 */
+	if(sp != 0){
+		uintptr_t lo = 0, hi = 0;
+		if(emutext(&lo, &hi) == 0){
+			uintptr_t *w;
+			n = snprint(buf, sizeof buf, "emu fault: text %#p-%#p\n",
+				(void*)lo, (void*)hi);
+			if(n > 0)
+				write(2, buf, n);
+			for(w = (uintptr_t*)sp; (uintptr_t)w < sp + 64*1024; w++){
+				uintptr_t v = *w;
+				if(v >= lo && v < hi){
+					n = snprint(buf, sizeof buf,
+						"emu fault: stack %#p -> off %#x\n",
+						(void*)w, (unsigned)(v - lo));
+					if(n > 0)
+						write(2, buf, n);
+				}
+			}
+		}
+	}
+}
+
 static void
 trapILL(int signo, siginfo_t *si, void *a)
 {
 	USED(signo);
-	USED(a);
+	faultlog("illegal instruction", si, a);
 	sysfault("illegal instruction pc=", si->si_addr);
 }
 
@@ -68,7 +185,7 @@ isnilref(siginfo_t *si)
 static void
 trapmemref(int signo, siginfo_t *si, void *a)
 {
-	USED(a);	/* ucontext_t*, could fetch pc in machine-dependent way */
+	faultlog(signo == SIGBUS ? "bad address" : "segmentation violation", si, a);
 	if(isnilref(si))
 		disfault(nil, exNilref);
 	else if(signo == SIGBUS)
@@ -83,7 +200,7 @@ trapFPE(int signo, siginfo_t *si, void *a)
 	char buf[64];
 
 	USED(signo);
-	USED(a);
+	faultlog("fp exception", si, a);
 	snprint(buf, sizeof(buf), "sys: fp: exception status=%.4lux pc=%#p", getfsr(), si->si_addr);
 	disfault(nil, buf);
 }

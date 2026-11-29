@@ -80,6 +80,10 @@ struct Conv
 
 	char	cerr[ERRMAX];
 
+	/* IL writers wait here rather than on the Ilcb: a close frees
+	 * that while the waiter is still asleep. */
+	Rendez	iwr;
+
 	QLock	listenq;
 
 	void*	ptcl;	/* protocol specific stuff */
@@ -1148,6 +1152,9 @@ enum
 	IL_HDRSIZE	= 18,
 	IL_PROTO	= 40,
 
+	Ilcbmagic	= 0x696c6362,	/* "ilcb" while the control block is live */
+	Ilcbdead	= 0xdead1cb,	/* set just before the Ilcb is freed */
+
 	Iltickms	= 50,
 	AckDelay	= 2*Iltickms,
 	MaxTimeout	= 30*1000,
@@ -1156,7 +1163,6 @@ enum
 	MaxRexmit	= 16,
 	Defaultwin	= 20,
 	Initialwin	= 2,
-	Maxflight	= 32*1024,
 	LogAGain	= 3,
 	AGain		= 1<<LogAGain,
 	LogDGain	= 2,
@@ -1186,6 +1192,7 @@ struct Ilhdr
 typedef struct Ilcb Ilcb;
 struct Ilcb
 {
+	ulong	magic;		/* Ilcbmagic while live, Ilcbdead once freed */
 	int	state;
 	Conv	*conv;
 	Queue	*rq;
@@ -1199,16 +1206,6 @@ struct Ilcb
 	uvlong	peerread;	/* peer's cumulative bytes read */
 	uvlong	creditread;	/* last read count advertised */
 	int	flowpeer;	/* peer advertised Ilflow on SYNC */
-	Block	*pending;	/* message held while send window full */
-	Block	*outq;		/* payloads waiting for ilpump */
-	Block	*outqtail;
-	ulong	outqbytes;
-	int	flight;		/* unacknowledged messages */
-	int	cwind;		/* congestion window, in messages */
-	int	ssthresh;
-	int	acks;
-	int	inrecovery;
-	ulong	recovery;
 
 	QLock	outo;		/* out of order packet queue */
 	Block	*outoforder;
@@ -1270,11 +1267,25 @@ struct Ilpriv
 
 static void	ilhangup(Conv*, char*);
 static void	ilprocess(Conv*, Ilhdr*, Block*);
-static void	ilpump(Conv*);
 static void	iltryclose(Conv*);
 static int	ilsendctl(Conv*, int, ulong, ulong, int);
 static void	ilfreeq(Ilcb*);
 static void	iltryfree(Conv*);
+
+/*
+ * Every entry point that takes an Ilcb goes through this: an Ilcb used
+ * after iltryfree() frees it is what leaves a Block or queue written
+ * into a pooled chunk, which the allocator only notices much later.
+ * The panic names the function and the caller.
+ */
+static void
+ilcbcheck(Ilcb *ic, char *who)
+{
+	if(ic == nil || ic->magic != Ilcbmagic)
+		panic("il: bad icb %p magic %lux in %s from %p",
+			ic, ic == nil ? 0 : ic->magic, who,
+			getcallerpc(&ic));
+}
 
 static ulong
 ilnow(void)
@@ -1364,16 +1375,6 @@ ilcbinit(Ilcb *ic)
 	ic->next = ic->start+1;
 	ic->recvd = 0;
 	ic->window = Defaultwin;
-	ic->cwind = Initialwin;
-	ic->ssthresh = Defaultwin;
-	ic->acks = 0;
-	ic->inrecovery = 0;
-	ic->recovery = 0;
-	ic->flight = 0;
-	ic->pending = nil;
-	ic->outq = nil;
-	ic->outqtail = nil;
-	ic->outqbytes = 0;
 	ic->unackedbytes = 0;
 	ic->txbytes = 0;
 	ic->rxqueued = 0;
@@ -1407,6 +1408,7 @@ ilcbnew(Conv *c)
 	if(ic == nil)
 		error(Enomem);
 	memset(ic, 0, sizeof(Ilcb));
+	ic->magic = Ilcbmagic;
 	ic->conv = c;
 	ic->state = Ilclosed;
 	ic->convref = 1;
@@ -1426,14 +1428,7 @@ ilfreeq(Ilcb *ic)
 	ic->unacked = nil;
 	ic->unackedtail = nil;
 	ic->unackedbytes = 0;
-	ic->flight = 0;
 	qunlock(&ic->ackq);
-	freeblist(ic->pending);
-	ic->pending = nil;
-	freeblist(ic->outq);
-	ic->outq = nil;
-	ic->outqtail = nil;
-	ic->outqbytes = 0;
 	qlock(&ic->outo);
 	freeblist(ic->outoforder);
 	ic->outoforder = nil;
@@ -1455,6 +1450,7 @@ iltryfree(Conv *c)
 		return;
 	c->ptcl = nil;
 	c->inuse = 0;
+	ic->magic = Ilcbdead;
 	ilfreeq(ic);
 	if(ic->rq != nil){
 		qflush(ic->rq);
@@ -1547,6 +1543,8 @@ ilsendctl(Conv *c, int type, ulong id, ulong ack, int spec)
 	int clen;
 
 	ic = (Ilcb*)c->ptcl;
+
+	ilcbcheck(ic, "ilsendctl");
 	clen = ic->flowpeer && (type == Ilack || type == Ilstate) ? Ilcreditlen : 0;
 	bp = allocb(IL_HDRSIZE+clen);
 	bp->wp += IL_HDRSIZE+clen;
@@ -1588,6 +1586,7 @@ ilxmit(Conv *c, Block *bp)
 	ulong id, ack;
 
 	ic = (Ilcb*)c->ptcl;
+	ilcbcheck(ic, "ilxmit");
 	dlen = blocklen(bp);
 	nb = allocb(IL_HDRSIZE + dlen);
 	ih = (Ilhdr*)nb->wp;
@@ -1622,7 +1621,6 @@ ilxmit(Conv *c, Block *bp)
 		ic->unacked = np;
 	ic->unackedtail = np;
 	ic->unackedbytes += BLEN(nb);
-	ic->flight++;
 	qunlock(&ic->ackq);
 
 	/* Start the round trip timer for this packet if the timer is free */
@@ -1641,42 +1639,6 @@ ilxmit(Conv *c, Block *bp)
 }
 
 /* Called with the conversation locked, from a writer or an incoming ack. */
-static void
-ilpump(Conv *c)
-{
-	Ilcb *ic;
-	Block *bp;
-	int n;
-
-	ic = (Ilcb*)c->ptcl;
-	if(ic->state == Ilclosed || ic->state == Illistening || ic->state == Ilclosing)
-		return;
-
-	while(ic->flight < ic->cwind){
-		bp = ic->pending;
-		if(bp == nil){
-			bp = ic->outq;
-			if(bp == nil)
-				break;
-			ic->outq = bp->next;
-			if(ic->outq == nil)
-				ic->outqtail = nil;
-			bp->next = nil;
-			ic->outqbytes -= blocklen(bp);
-		}
-		n = blocklen(bp) + IL_HDRSIZE;
-		if(ic->flight != 0 && ic->unackedbytes + n > Maxflight){
-			ic->pending = bp;
-			break;
-		}
-		if(ic->flowpeer && ic->txbytes + blocklen(bp) > (uvlong)IlMaxrq + ic->peerread){
-			ic->pending = bp;
-			break;
-		}
-		ic->pending = nil;
-		ilxmit(c, bp);
-	}
-}
 
 static void
 ilackto(Ilcb *ic, ulong ackto, Block *bp)
@@ -1685,6 +1647,7 @@ ilackto(Ilcb *ic, ulong ackto, Block *bp)
 	ulong id;
 	int acked;
 
+	ilcbcheck(ic, "ilackto");
 	if(ackto >= ic->next)
 		return;
 
@@ -1707,7 +1670,6 @@ ilackto(Ilcb *ic, ulong ackto, Block *bp)
 		ic->unacked = bp->next;
 		bp->next = nil;
 		ic->unackedbytes -= blocklen(bp);
-		ic->flight--;
 		acked++;
 		freeblist(bp);
 		ic->rexmit = 0;
@@ -1717,21 +1679,7 @@ ilackto(Ilcb *ic, ulong ackto, Block *bp)
 		ic->unackedtail = nil;
 	qunlock(&ic->ackq);
 	if(acked != 0){
-		if(ic->inrecovery && ackto >= ic->recovery)
-			ic->inrecovery = 0;
-		if(ic->cwind < ic->ssthresh)
-			ic->cwind += acked;
-		else {
-			ic->acks += acked;
-			while(ic->acks >= ic->cwind){
-				ic->acks -= ic->cwind;
-				ic->cwind++;
-			}
-		}
-		if(ic->cwind > ic->window)
-			ic->cwind = ic->window;
-		Wakeup(&ic->wr);
-		ilpump(ic->conv);
+		Wakeup(&ic->conv->iwr);
 		iltryclose(ic->conv);
 	}
 }
@@ -1763,16 +1711,6 @@ ilrexmit(Ilcb *ic)
 	h->ilsum[1] = 0;
 	hnputs(h->ilsum, ilcsum(nb->rp, BLEN(nb)));
 
-	/* The state exchange confirmed loss; a timeout query alone does not. */
-	if(!ic->inrecovery){
-		ic->ssthresh = ic->cwind / 2;
-		if(ic->ssthresh < 2)
-			ic->ssthresh = 2;
-		ic->cwind = ic->ssthresh;
-		ic->acks = 0;
-		ic->recovery = ic->next - 1;
-		ic->inrecovery = 1;
-	}
 	/* Acknowledgements after a retransmission cannot give a valid RTT. */
 	ic->rttack = 0;
 
@@ -1838,6 +1776,8 @@ ilpullup(Conv *c)
 	ulong oid, dlen;
 
 	ic = (Ilcb*)c->ptcl;
+
+	ilcbcheck(ic, "ilpullup");
 	if(ic->state != Ilestablished)
 		return;
 
@@ -1854,6 +1794,17 @@ ilpullup(Conv *c)
 		}
 		if(oid != ic->recvd+1)
 			break;
+		/*
+		 * CVE-2026-9054: a length field shorter than the IL header
+		 * used to underflow here and feed a huge/negative length to
+		 * trimblock.  Drop such a packet instead of trusting it.
+		 */
+		if(nhgets(oh->illen) < IL_HDRSIZE){
+			ic->outoforder = bp->next;
+			bp->next = nil;
+			freeblist(bp);
+			continue;
+		}
 		dlen = nhgets(oh->illen)-IL_HDRSIZE;
 		if(qlen(ic->rq) + dlen > IlMaxrq)
 			break;
@@ -1909,7 +1860,7 @@ iltryclose(Conv *c)
 	Ilcb *ic;
 
 	ic = (Ilcb*)c->ptcl;
-	if(ic->state != Ildraining || ic->flight != 0 || ic->pending != nil || ic->outq != nil)
+	if(ic->state != Ildraining || ic->unacked != nil)
 		return;
 	ic->state = Ilclosing;
 	ilsettimeout(ic);
@@ -1923,8 +1874,10 @@ ilhangup(Conv *c, char *msg)
 	Ilcb *ic, *lic, *t, **l;
 
 	ic = (Ilcb*)c->ptcl;
+
 	if(ic == nil)
 		return;
+	ilcbcheck(ic, "ilhangup");
 	if(msg != nil && msg[0] != 0)
 		kstrcpy(ic->err, msg, sizeof ic->err);
 	lic = nil;
@@ -1950,7 +1903,7 @@ ilhangup(Conv *c, char *msg)
 	qhangup(ic->rq, msg);
 	ilfreeq(ic);
 	Wakeup(&ic->cr);
-	Wakeup(&ic->wr);
+	Wakeup(&c->iwr);
 	Wakeup(&ic->ar);
 	if(lic != nil)
 		Wakeup(&lic->ar);
@@ -1992,8 +1945,13 @@ ilprocess(Conv *c, Ilhdr *h, Block *bp)
 	ack = nhgetl(h->ilack);
 
 	ic = (Ilcb*)c->ptcl;
-	priv = (Ilpriv*)c->p->priv;
 
+	if(ic == nil){
+		freeblist(bp);
+		return;
+	}
+	ilcbcheck(ic, "ilprocess");
+	priv = (Ilpriv*)c->p->priv;
 	ic->lastrecv = ilnow();
 	ic->querytime = ilnow() + QueryTime;
 	if(priv != nil)
@@ -2105,10 +2063,8 @@ ilprocess(Conv *c, Ilhdr *h, Block *bp)
 			ilsendctl(c, Ilstate, ic->next, ic->recvd, h->ilspec);
 			break;
 		case Ilack:
-			id = ilcredit(c, h);
+			ilcredit(c, h);
 			ilackto(ic, ack, bp);
-			if(id)
-				ilpump(c);
 			freeblist(bp);
 			break;
 		case Ilquery:
@@ -2119,10 +2075,8 @@ ilprocess(Conv *c, Ilhdr *h, Block *bp)
 		case Ilstate:
 			if(ack >= ic->rttack)
 				ic->rttack = 0;
-			id = ilcredit(c, h);
+			ilcredit(c, h);
 			ilackto(ic, ack, bp);
-			if(id)
-				ilpump(c);
 			if(h->ilspec > Nqt)
 				h->ilspec = 0;
 			if(ic->qt[h->ilspec] > ack){
@@ -2355,6 +2309,13 @@ ildispatch(Proto *p, uchar *buf, int n, uchar *src, uchar *dst)
 		freeblist(bp);
 		return;
 	}
+	if(cv->ptcl == nil){
+		/* closed between the lookup and the lock */
+		qunlock(&cv->l);
+		freeblist(bp);
+		poperror();
+		return;
+	}
 	ilprocess(cv, ih, bp);
 	qunlock(&cv->l);
 	poperror();
@@ -2400,6 +2361,7 @@ ilrx4proc(void *a)
 static void
 iltick(Conv *c, Ilcb *ic)
 {
+	ilcbcheck(ic, "iltick");
 	switch(ic->state) {
 	case Ilclosed:
 	case Illistening:
@@ -2622,10 +2584,9 @@ ilstatus(Conv *c, char *buf, int n)
 		snprint(buf, n, "%s il Closed\n", ipstates[c->state]);
 		return;
 	}
-	snprint(buf, n, "%s il %s qin %d qout %lud una %lud cwnd %d flight %d rex %d\n",
+	snprint(buf, n, "%s il %s qin %d una %lud rex %d\n",
 		ipstates[c->state], ilstates[ic->state],
-		ic->rq ? qlen(ic->rq) : 0, ic->outqbytes, ic->unackedbytes,
-		ic->cwind, ic->flight, ic->rxtot);
+		ic->rq ? qlen(ic->rq) : 0, ic->unackedbytes, ic->rxtot);
 }
 
 static long
@@ -2649,7 +2610,7 @@ ilwspace(void *v)
 	ic = (Ilcb*)c->ptcl;
 	if(ic == nil || ic->state != Ilestablished)
 		return 1;
-	return ic->unackedbytes + ic->outqbytes <= IlMaxrq;
+	return ic->unackedbytes <= IlMaxrq;
 }
 
 static long
@@ -2657,10 +2618,8 @@ ilwriteq(Conv *c, void *a, long n)
 {
 	Ilcb *ic;
 	Block *bp;
+	ulong stallt = 0;
 
-	ic = (Ilcb*)c->ptcl;
-	if(ic == nil)
-		error(Ehungup);
 	if(n > Ilmaxmsg)
 		error("il message too large");
 	qlock(&c->wlock);
@@ -2669,32 +2628,71 @@ ilwriteq(Conv *c, void *a, long n)
 		nexterror();
 	}
 	for(;;){
+		char err[ERRMAX];
+
 		qlock(&c->l);
-		if(ic->state != Ilestablished){
+		/*
+		 * The loop drops c->l to sleep, and a close can free the
+		 * Ilcb while we wait (ilhangup wakes us and then lets
+		 * iltryfree() release it).  Take ic again under the
+		 * lock each time: using the one read at entry wrote a
+		 * Block into freed memory, and the block was later
+		 * freed from two owners (pooldel).
+		 */
+		ic = (Ilcb*)c->ptcl;
+		if(ic == nil){
 			qunlock(&c->l);
-			if(ic->err[0])
-				error(ic->err);
 			error(Ehungup);
 		}
-		if(ic->unackedbytes + ic->outqbytes <= IlMaxrq){
+		ilcbcheck(ic, "ilwriteq");
+		if(ic->state != Ilestablished){
+			err[0] = 0;
+			if(ic != nil && ic->err[0])
+				kstrcpy(err, ic->err, sizeof err);
+			qunlock(&c->l);
+			if(err[0])
+				error(err);
+			error(Ehungup);
+		}
+		/*
+		 * Send it now, as upstream IL does: the writer hands
+		 * the block to the transmitter and only the unacked
+		 * copy is kept for retransmit.  The old outq +
+		 * congestion-window path is where a Block could end up
+		 * with two owners when a close raced the pump.
+		 */
+		if(ic->unackedbytes <= IlMaxrq){
 			bp = allocb(n);
 			if(n > 0){
 				memmove(bp->wp, a, n);
 				bp->wp += n;
 			}
 			bp->next = nil;
-			if(ic->outqtail != nil)
-				ic->outqtail->next = bp;
-			else
-				ic->outq = bp;
-			ic->outqtail = bp;
-			ic->outqbytes += n;
-			ilpump(c);
+			ilxmit(c, bp);	/* consumes bp */
 			qunlock(&c->l);
 			break;
 		}
 		qunlock(&c->l);
-		Sleep(&ic->wr, ilwspace, c);
+		{
+			/* diagnostic: a write that waits this long means the
+			 * send window never drained (acks lost?) */
+			ulong t = ilnow();
+
+			if(stallt == 0)
+				stallt = t;
+			else if(t - stallt > 3000){
+				ic = (Ilcb*)c->ptcl;
+				if(ic != nil)
+					print("ilwstall: conv %d state %d "
+						"unacked %lud recvd %lud next %lud "
+						"acksent %lud peerread %llud\n",
+						c->x, ic->state, ic->unackedbytes,
+						ic->recvd, ic->next,
+						ic->acksent, ic->peerread);
+				stallt = 0;
+			}
+		}
+		Sleep(&c->iwr, ilwspace, c);
 	}
 	poperror();
 	qunlock(&c->wlock);
@@ -2830,7 +2828,6 @@ ilctlmsg(Proto *p, Conv *c, Cmdbuf *cb)
 		if(ic != nil){
 			if(ic->state == Ilestablished){
 				ic->state = Ildraining;
-				ilpump(c);
 				iltryclose(c);
 			} else if(ic->state == Ilsyncer || ic->state == Ilsyncee)
 				ilhangup(c, nil);
@@ -2858,7 +2855,6 @@ ilcloseconv(Conv *c)
 		break;
 	case Ilestablished:
 		ic->state = Ildraining;
-		ilpump(c);
 		iltryclose(c);
 		break;
 	case Ilsyncer:
@@ -2908,6 +2904,16 @@ Fsproto(Fs *f, Proto *p)
 
 	p->qid.type = QTDIR;
 	p->qid.path = QID(f->np, 0, Qprotodir);
+	/*
+	 * Allocate the whole table once.  It used to grow with realloc()
+	 * under qlock(&p->l), but the IL receiver scans p->conv without
+	 * that lock: a growth while it scanned handed it pointers from
+	 * the freed array, which is how a busy engine ended up faulting
+	 * in ilrx (and corrupting the heap on the way).  Conv structs
+	 * are never freed, so with a fixed array every entry is either
+	 * nil or a live Conv and an unlocked scan is safe.
+	 */
+	p->nc = MAXCONV;
 	p->conv = malloc(sizeof(Conv*)*(p->nc+1));
 	if(p->conv == nil)
 		panic("Fsproto");

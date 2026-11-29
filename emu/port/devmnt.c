@@ -99,7 +99,8 @@ mntversion(Chan *c, char *version, int msize, int returnlen)
 	uchar *msg;
 	Mnt *m;
 	char *v;
-	long k, l;
+	long k, l, need;
+	ulong len, msz;
 	uvlong oo;
 	char buf[128];
 
@@ -173,17 +174,37 @@ mntversion(Chan *c, char *version, int msize, int returnlen)
 		error("short write in fversion");
 	}
 
-	/* message sent; receive and decode reply */
-	k = devtab[c->type]->read(c, msg, 8192+IOHDRSZ, c->offset);
+	/* message sent; receive and decode reply.  The transport may be a
+	 * stream (TCP, pipe) as well as a message device (IL), so frame it:
+	 * the size prefix first, then the rest of the message.  A single
+	 * read() assumed message-atomic delivery, which is true for IL but
+	 * not for a stream. */
+	need = BIT32SZ+BIT8SZ+BIT16SZ;
+	k = devtab[c->type]->read(c, msg, need, c->offset);
 	if(k <= 0)
 		error("EOF receiving fversion reply");
-
 	lock(&c->l);
 	c->offset += k;
 	unlock(&c->l);
+	if(k < need)
+		error("short fversion reply");
+	msz = GBIT32(msg);
+	if(msz < need || msz > 8192+IOHDRSZ)
+		error("bad fversion reply size");
+	need = msz-need;
+	k = devtab[c->type]->read(c, msg+BIT32SZ+BIT8SZ+BIT16SZ,
+		need, c->offset);
+	if(k < 0)
+		error("EOF receiving fversion reply");
+	lock(&c->l);
+	c->offset += k;
+	unlock(&c->l);
+	if(k != need)
+		error("short fversion reply");
+	len = msz;
 
-	l = convM2S(msg, k, &f);
-	if(l != k)
+	l = convM2S(msg, len, &f);
+	if(l != len)
 		error("bad fversion conversion on reply");
 	if(f.type != Rversion){
 		if(f.type == Rerror)
@@ -196,6 +217,13 @@ mntversion(Chan *c, char *version, int msize, int returnlen)
 		error("nonsense value of msize in fversion");
 	if(strncmp(f.version, v, strlen(f.version)) != 0)
 		error("bad 9P version returned from server");
+
+	/*
+	 * convM2S leaves f.version pointing into msg, which is freed
+	 * below; keep a copy before that (it was read after the free,
+	 * so a mount could pick up whatever reused the block).
+	 */
+	strecpy(buf, buf+sizeof buf, f.version);
 
 	/* now build Mnt associated with this connection */
 	lock(&mntalloc.l);
@@ -233,11 +261,11 @@ mntversion(Chan *c, char *version, int msize, int returnlen)
 	poperror();	/* c */
 	qunlock(&c->umqlock);
 
-	k = strlen(f.version);
+	k = strlen(buf);
 	if(returnlen > 0){
 		if(returnlen < k)
 			error(Eshort);
-		memmove(version, f.version, k);
+		memmove(version, buf, k);
 	}
 
 	return k;

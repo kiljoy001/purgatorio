@@ -65,6 +65,17 @@ freeb(Block *b)
 		return;
 
 	/*
+	 * A block freed twice used to be detected only much later, when
+	 * the pool allocator took the same chunk down again and faulted
+	 * somewhere unrelated (pooldel/pooladd).  Name the culprit here
+	 * instead: the caller's pc is in the panic message.
+	 */
+	if(b->magic != Blockmagic)
+		panic("freeb: bad block %p magic %lux from %p",
+			b, b->magic, getcallerpc(&b));
+	b->magic = Blockdead;
+
+	/*
 	 * drivers which perform non cache coherent DMA manage their own buffer 
 	 * pool of uncached buffers and provide their own free routine.
 	 */
@@ -281,6 +292,16 @@ trimblock(Block *bp, int offset, int len)
 	ulong l;
 	Block *nb, *startb;
 
+	/*
+	 * CVE-2026-9054: a negative length came from a short header
+	 * field upstream and made the loops walk off the block.  Reject
+	 * it here too, so a caller that forgets to validate cannot
+	 * corrupt the pool.
+	 */
+	if(len < 0 || offset < 0){
+		freeblist(bp);
+		return nil;
+	}
 	if(blocklen(bp) < offset+len) {
 		freeblist(bp);
 		return nil;
@@ -411,6 +432,7 @@ iallocb(int size)
 	if(b == 0)
 		return 0;
 	memset(b, 0, sizeof(Block));
+	b->magic = Blockmagic;
 
 	addr = (ulong)b + sizeof(Block);
 	b->base = (uchar*)addr;
