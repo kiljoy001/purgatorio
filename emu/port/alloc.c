@@ -477,6 +477,15 @@ poolfree(Pool *p, void *v)
 	extern Bhdr *ptr;
 
 	D2B(b, v);
+	/*
+	 * A block freed twice was already spliced into the free tree, so
+	 * the second poolfree corrupts the tree and the symptom appears
+	 * later in an unrelated pooladd (or as a SIGSEGV in the allocator).
+	 * Name the caller while the block is still identifiable.
+	 */
+	if(b->magic != MAGIC_A && b->magic != MAGIC_I)
+		panic("poolfree: bad block %#p magic %#lux from %#p",
+			b, b->magic, getcallerpc(&p));
 	if(p->monitor)
 		MM(p->pnum|(1<<8), getcallerpc(&p), (ulong)v, b->size);
 
